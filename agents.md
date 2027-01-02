@@ -59,7 +59,7 @@ content volume as success without outcome evidence.
 | Language | TypeScript strict mode |
 | Styling | Tailwind CSS v3 + `@tailwindcss/typography` |
 | Editor | Monaco Editor, loaded client-side in `onMount` |
-| Markdown | unified, remark, rehype, KaTeX, Mermaid |
+| Markdown | unified, remark, rehype, KaTeX, Mermaid, highlight.js core (lazy, client-side) |
 | Course parsing | `js-yaml` + Node `fs`, server-side only |
 | Persistence | DuckDB native addon, server-side singleton |
 | AI tutor | OpenRouter chat completions over `fetch`, with a hand-rolled tool-calling loop, streamed to the client as SSE |
@@ -261,7 +261,13 @@ line-oriented construction script: `point` / `line` / `seg` / `circle` /
 decoration for foreshortened circles, which the two tools cannot construct) that render as static SVG figures
 via `src/lib/geometry/diagram.ts` — both available in readings, quiz
 stems/explanations, flashcards, drill explanations, and game.yaml text
-fields. Use `static/courses/<track-slug>/` for bundled images and reference
+fields. Fenced code tagged `python`, `cpp`, `cuda` (C++ grammar), `sql` or
+`bash` (plus short aliases) is syntax-highlighted client-side by
+`src/lib/markdown/highlightCode.ts`, called from `MarkdownRenderer.svelte`'s
+post-render pass: highlight.js core and those grammars load lazily, with no
+auto-detection, escaped output, and a stale-render check; other fences and
+inline code stay plain. Token colors are `.hljs-*` rules in `src/app.css`
+built from theme tokens. Keep that grammar list small. Use `static/courses/<track-slug>/` for bundled images and reference
 them as `/courses/<track-slug>/<image>.png`.
 
 The chess system lives in `src/lib/chess/`: `engine.ts` (0x88 board, FEN,

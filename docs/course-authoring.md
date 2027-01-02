@@ -108,6 +108,16 @@ flowchart TD
 ```
 ````
 
+### Code highlighting
+
+Fenced code blocks tagged `python` (`py`), `cpp` (`c++`, `cc`, `cxx`, `hpp`),
+`cuda` (`cu`, highlighted with the C++ grammar), `sql`, or `bash` (`sh`,
+`shell`, `zsh`) get syntax highlighting in the browser. Colors come from the
+theme tokens, so they follow every theme. Untagged fences, `text`, other
+languages and inline code stay plain; there is no language auto-detection, so
+tag a fence when you want colors. `mermaid`, `chess` and `geom` fences keep
+their diagram rendering.
+
 ### Textbook-style callouts
 
 Course Markdown supports emphasis boxes in the style of the LaTeX textbooks

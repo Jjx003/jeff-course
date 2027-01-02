@@ -11,10 +11,15 @@
    * If the `mermaid` package is not installed, blocks render as plain code
    * with a small notice — the rest of the markdown still works.
    *
+   * Fenced code in supported languages (Python, C++/CUDA, SQL, Bash) gets
+   * syntax highlighting from a lazily loaded highlight.js core; see
+   * $lib/markdown/highlightCode.ts. Other fences stay plain.
+   *
    * Rendering happens client-side on mount so that KaTeX fonts are available.
    */
   import { onMount } from 'svelte';
   import { browser } from '$app/environment';
+  import { highlightCodeBlocks } from '$lib/markdown/highlightCode.js';
 
   interface Props {
     content: string;
@@ -344,6 +349,9 @@
       upgradeMermaidBlocks(container);
       upgradeChessBlocks(container);
       upgradeGeomBlocks(container);
+      // Stale check: a newer render (or a new stream) must not be decorated
+      // by this pass once its lazy highlight.js import resolves.
+      void highlightCodeBlocks(container, () => token === renderToken);
       enhanceImages(container);
     });
   }
@@ -403,6 +411,8 @@
     upgradeMermaidBlocks(container);
     upgradeChessBlocks(container);
     upgradeGeomBlocks(container);
+    const mountToken = renderToken;
+    if (browser) void highlightCodeBlocks(container, () => mountToken === renderToken);
     enhanceImages(container);
 
     // Re-render mermaid diagrams when the app theme changes (the Appearance
