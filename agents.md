@@ -23,11 +23,16 @@ The philosophy matters:
 Course content lives in `courses/`. User progress and app state live in DuckDB
 at `data/jeff-course.duckdb` by default.
 
-During `npm run dev`, `courseLoader.ts` shares a read-only metadata index across
-requests. Vite watcher events invalidate it on course/module YAML or directory
-changes. Missed events (notably WSL or ignored `data/` packs) may take up to
-60 seconds to appear. Hard reload (Ctrl+Shift+R) to force a fresh catalog.
-Lesson bodies and learner progress are not cached here.
+In both dev and production, `courseLoader.ts` shares one read-only metadata
+catalog (tracks, module metadata, module paths) across requests; there is no
+uncached full-scan fallback. A browser hard reload (Ctrl+Shift+R, handled in
+`hooks.server.ts`) or a change in resolved course roots (`COURSES_DIR`, enabled
+packs) rebuilds it. In dev, Vite watcher events on course/module YAML or
+directory changes also invalidate it, and a 60-second TTL covers missed events
+(notably WSL or ignored `data/` packs). Production has no TTL: the catalog
+lasts until restart, hard reload, or a roots change, so requests never pay for
+periodic rescans. Lesson bodies are parsed fresh on every module load, and
+learner progress is never cached here.
 
 Course content can also come from git-backed course packs. Enabled packs are
 listed in `data/course-packs.yaml` and checked out under

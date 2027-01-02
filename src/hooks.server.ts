@@ -28,11 +28,12 @@ export const handle: Handle = async ({ event, resolve }) => {
     throw redirect(303, '/tracks');
   }
 
-  // A hard reload lets course authors bypass missed WSL/pack watcher events.
-  if (import.meta.env.DEV && event.request.headers.get('sec-fetch-dest') === 'document' &&
+  // A hard reload rebuilds the course catalog (dev and production), so authors
+  // can pick up edits, missed watcher events and pack updates without a restart.
+  if (event.request.headers.get('sec-fetch-dest') === 'document' &&
       event.request.headers.get('cache-control')?.includes('no-cache')) {
-    const { invalidateDevCatalog } = await import('$lib/content/courseLoader.js');
-    invalidateDevCatalog();
+    const { invalidateCourseCatalog } = await import('$lib/content/courseLoader.js');
+    invalidateCourseCatalog();
   }
 
   return resolve(event);

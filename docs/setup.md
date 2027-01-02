@@ -229,6 +229,14 @@ $env:COURSES_DIR = "C:\path\to\courses"
 npm run dev
 ```
 
+If you edited course files or updated a course pack and the catalog (course
+list, module titles, module order) looks stale, hard reload the page
+(Ctrl+Shift+R, or Cmd+Shift+R on macOS). The server caches course metadata and
+rebuilds it on a hard reload, when the course roots change (`COURSES_DIR` or
+enabled packs), or on restart. In dev it also refreshes on watched file changes
+and at least every 60 seconds; production has no timed refresh. Lesson text is
+always read fresh, so edits to Markdown bodies show on a normal reload.
+
 If progress needs to be reset, stop the server and remove the DuckDB file:
 
 ```bash

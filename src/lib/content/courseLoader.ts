@@ -10,86 +10,62 @@
  * SERVER-SIDE ONLY.
  */
 
-import {
-  parseAllTracksFromRoots,
-  parseCatalog,
-  parseTrack,
-  parseFullProblem,
-  resolveModulePath,
-  resolveTrackPath,
-  type CourseCatalog
-} from './courseParser.js';
+import { parseCatalog, parseFullProblem, type CourseCatalog } from './courseParser.js';
 import { getCourseRoots } from './coursePackRegistry.js';
 import type { Track, Problem } from '$lib/types/course.js';
 
 /**
- * Dev-only metadata catalog. Walking every course folder takes seconds on slow
- * mounts such as WSL's /mnt/c. The Vite dev plugin bumps `__jcCourseRevision`
- * when course files change; the TTL covers changes the watcher misses (WSL
- * events, course packs under data/). Module content is never cached.
+ * Shared metadata catalog (tracks, module metadata, module paths), used in both
+ * dev and production. Walking every course folder takes seconds on slow mounts
+ * such as WSL's /mnt/c, so it is built once and reused until invalidated:
+ *
+ * - the resolved course roots change (COURSES_DIR or enabled course packs);
+ * - a browser hard reload (see hooks.server.ts) calls `invalidateCourseCatalog`;
+ * - dev only: the Vite plugin bumps `__jcCourseRevision` on course file changes,
+ *   and a 60 s TTL covers events the watcher misses (WSL, packs under data/).
+ *
+ * Production has no TTL, so no request ever pays for a periodic full rescan;
+ * the catalog lives until restart, hard reload or a roots change. Lesson bodies
+ * are parsed fresh on every `loadProblem`, and no learner state is cached here.
  * Cached tracks are shared between callers, so treat them as read-only.
  */
 const DEV_CATALOG_TTL_MS = 60_000;
-let devCatalog: { key: string; expiresAt: number; catalog: CourseCatalog } | null = null;
+let cachedCatalog: { key: string; expiresAt: number; catalog: CourseCatalog } | null = null;
 
-export function invalidateDevCatalog(): void {
-  devCatalog = null;
+export function invalidateCourseCatalog(): void {
+  cachedCatalog = null;
 }
 
-/** Return the cached catalog in dev, or null when lookups should hit disk. */
-function getDevCatalog(): CourseCatalog | null {
-  if (!import.meta.env?.DEV) return null;
+function getCatalog(): CourseCatalog {
+  const dev = Boolean(import.meta.env?.DEV);
   const roots = getCourseRoots();
-  const revision = (globalThis as { __jcCourseRevision?: number }).__jcCourseRevision ?? 0;
+  const revision = dev
+    ? ((globalThis as { __jcCourseRevision?: number }).__jcCourseRevision ?? 0)
+    : 0;
   const key = JSON.stringify([revision, roots]);
-  if (!devCatalog || devCatalog.key !== key || Date.now() >= devCatalog.expiresAt) {
+  if (!cachedCatalog || cachedCatalog.key !== key || Date.now() >= cachedCatalog.expiresAt) {
     const catalog = parseCatalog(roots);
-    devCatalog = { key, expiresAt: Date.now() + DEV_CATALOG_TTL_MS, catalog };
+    const expiresAt = dev ? Date.now() + DEV_CATALOG_TTL_MS : Number.POSITIVE_INFINITY;
+    cachedCatalog = { key, expiresAt, catalog };
   }
-  return devCatalog.catalog;
-}
-
-function findRootForTrack(trackSlug: string): string | null {
-  for (const root of getCourseRoots()) {
-    if (resolveTrackPath(root, trackSlug)) return root;
-  }
-  return null;
+  return cachedCatalog.catalog;
 }
 
 /** Return all tracks, sorted by order. */
 export function loadAllTracks(): Track[] {
-  return getDevCatalog()?.tracks ?? parseAllTracksFromRoots(getCourseRoots());
+  return getCatalog().tracks;
 }
 
 /** Return a single track (with ProblemMeta list) by slug, or null. */
 export function loadTrack(trackSlug: string): Track | null {
-  const catalog = getDevCatalog();
-  if (catalog) return catalog.entries.get(trackSlug)?.track ?? null;
-
-  const coursesDir = findRootForTrack(trackSlug);
-  if (!coursesDir) return null;
-  const trackPath = resolveTrackPath(coursesDir, trackSlug);
-  if (!trackPath) return null;
-  return parseTrack(trackPath);
+  return getCatalog().entries.get(trackSlug)?.track ?? null;
 }
 
 /** Return full problem data (including markdown tabs + starter code) or null. */
 export function loadProblem(trackSlug: string, problemSlug: string): Problem | null {
-  let modulePath: string | null;
-  let track: Track | null;
-
-  const catalog = getDevCatalog();
-  if (catalog) {
-    const entry = catalog.entries.get(trackSlug);
-    modulePath = entry?.modulePaths.get(problemSlug) ?? null;
-    track = entry?.track ?? null;
-  } else {
-    const coursesDir = findRootForTrack(trackSlug);
-    if (!coursesDir) return null;
-    modulePath = resolveModulePath(coursesDir, trackSlug, problemSlug);
-    if (!modulePath) return null;
-    track = loadTrack(trackSlug);
-  }
+  const entry = getCatalog().entries.get(trackSlug);
+  const modulePath = entry?.modulePaths.get(problemSlug) ?? null;
+  const track = entry?.track ?? null;
   if (!modulePath || !track) return null;
 
   // Determine sibling problem slugs for prev/next navigation.
@@ -98,5 +74,9 @@ export function loadProblem(trackSlug: string, problemSlug: string): Problem | n
   const prevSlug = idx > 0 ? problems[idx - 1].slug : null;
   const nextSlug = idx < problems.length - 1 ? problems[idx + 1].slug : null;
 
-  return parseFullProblem(modulePath, trackSlug, idx + 1, prevSlug, nextSlug);
+  const problem = parseFullProblem(modulePath, trackSlug, idx + 1, prevSlug, nextSlug);
+  // A stale catalog can map the old slug to a module renamed in place; never
+  // serve a module under a URL slug it no longer claims.
+  if (!problem || problem.slug !== problemSlug) return null;
+  return problem;
 }
